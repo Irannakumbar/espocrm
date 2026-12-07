@@ -368,6 +368,9 @@ class SmartReminderService
         ];
     }
 
+    /**
+     * @param array<string, mixed> $evaluation
+     */
     private function buildEmailSubject(array $evaluation): string
     {
         return sprintf(
@@ -377,6 +380,9 @@ class SmartReminderService
         );
     }
 
+    /**
+     * @param array<string, mixed> $evaluation
+     */
     private function buildEmailBody(array $evaluation): string
     {
         $leadName = $this->escapeHtml($evaluation['leadName']);
