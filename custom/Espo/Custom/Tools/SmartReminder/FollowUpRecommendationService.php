@@ -17,10 +17,11 @@ use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
 use JsonException;
+use Throwable;
 
 /**
  * Generates AI-suggested optimal follow-up dates and actions for a Lead using W5D5 Groq infrastructure,
- * with strict validation and deterministic fallback when Groq is unavailable.
+ * respecting user AI/history preferences with strict validation and deterministic fallback.
  */
 class FollowUpRecommendationService
 {
@@ -38,6 +39,7 @@ class FollowUpRecommendationService
         private LeadHistoryReader $historyReader,
         private SmartReminderConfig $reminderConfig,
         private Log $log,
+        private SmartReminderPreferencesService $preferencesService,
     ) {}
 
     /**
@@ -56,15 +58,32 @@ class FollowUpRecommendationService
         $normalizedLeadId = $this->validateLeadId($leadId);
         $lead = $this->loadAuthorizedLead($normalizedLeadId);
 
+        $prefs = $this->preferencesService->getMyPreferences();
+        $aiEnabled = (bool) ($prefs['aiEnabled'] ?? true);
+        $useLeadHistory = (bool) ($prefs['useLeadHistory'] ?? true);
+
         $utc = new DateTimeZone('UTC');
-        $displayTz = $this->reminderConfig->getTimeZone();
+        $displayTz = $this->resolveDisplayTimeZone($prefs);
         $nowUtc = ($now ?? new DateTimeImmutable('now', $utc))->setTimezone($utc);
         $nowDisplay = $nowUtc->setTimezone($displayTz);
 
         $history = $this->historyReader->read($lead, $nowUtc);
+        if (!$useLeadHistory) {
+            $history['interactions'] = [];
+            $history['upcoming'] = [];
+            $history['hasContactHistory'] = false;
+        }
+
         $hasContactHistory = (bool) $history['hasContactHistory'];
         $interactions = $history['interactions'];
         $upcoming = $history['upcoming'];
+
+        if (!$aiEnabled) {
+            $disabledResult = $this->buildAiDisabledRecommendation($lead, $history, $nowDisplay, $prefs);
+            $this->persistSuggestionOnLead($lead, $disabledResult);
+
+            return $disabledResult;
+        }
 
         $contextPayload = $this->buildSanitizedPromptContext($lead, $history, $nowDisplay);
         $systemPrompt = $this->buildSystemPrompt();
@@ -74,6 +93,7 @@ class FollowUpRecommendationService
             'userId' => $this->user->hasId() ? $this->user->getId() : null,
             'leadId' => $normalizedLeadId,
             'interactionCount' => count($interactions),
+            'useLeadHistory' => $useLeadHistory,
             'model' => $this->groqConfig->getModel(),
         ]);
 
@@ -81,19 +101,25 @@ class FollowUpRecommendationService
             $rawContent = $this->groqClient->requestStructuredCompletion($systemPrompt, $userPrompt);
             $validated = $this->parseAndValidateAiResponse($rawContent, $nowUtc, $displayTz);
 
-            return [
+            $result = [
                 'success' => true,
                 'suggested_follow_up' => $validated['suggested_follow_up'],
                 'confidence' => $validated['confidence'],
                 'reason' => $validated['reason'],
                 'recommended_action' => $validated['recommended_action'],
                 'source' => 'groq_ai',
+                'ai_enabled' => true,
+                'use_lead_history' => $useLeadHistory,
                 'fallback' => false,
                 'has_history' => $hasContactHistory,
                 'interaction_count' => count($interactions),
                 'upcoming_count' => count($upcoming),
                 'model' => $this->groqConfig->getModel(),
             ];
+
+            $this->persistSuggestionOnLead($lead, $result);
+
+            return $result;
         } catch (SummarizationException $e) {
             if (!$allowFallback) {
                 throw $e;
@@ -104,7 +130,10 @@ class FollowUpRecommendationService
                 'errorCode' => $e->getErrorCode(),
             ]);
 
-            return $this->buildDeterministicFallback($lead, $history, $nowDisplay, $e);
+            $fallbackResult = $this->buildDeterministicFallback($lead, $history, $nowDisplay, $e, $prefs);
+            $this->persistSuggestionOnLead($lead, $fallbackResult);
+
+            return $fallbackResult;
         }
     }
 
@@ -127,10 +156,10 @@ class FollowUpRecommendationService
 
         try {
             $decoded = json_decode($trimmed, true, 512, JSON_THROW_ON_ERROR);
-        } catch (JsonException $e) {
+        } catch (JsonException) {
             $this->log->warning('Groq follow-up recommendation returned malformed JSON.');
 
-            throw SummarizationException::invalidResponse('AI response was not valid JSON.', );
+            throw SummarizationException::invalidResponse('AI response was not valid JSON.');
         }
 
         if (!is_array($decoded) || array_is_list($decoded)) {
@@ -168,6 +197,56 @@ class FollowUpRecommendationService
             'reason' => $this->sanitizeSingleLineText($reason, 500),
             'recommended_action' => $this->sanitizeSingleLineText($recommendedAction, 240),
         ];
+    }
+
+    /**
+     * @param array<string, mixed> $result
+     */
+    private function persistSuggestionOnLead(Lead $lead, array $result): void
+    {
+        if (!$this->acl->check($lead, Table::ACTION_EDIT)) {
+            return;
+        }
+
+        try {
+            $rawDate = $result['suggested_follow_up'] ?? null;
+            if (is_string($rawDate) && $rawDate !== '') {
+                $utcDate = (new DateTimeImmutable($rawDate))
+                    ->setTimezone(new DateTimeZone('UTC'))
+                    ->format('Y-m-d H:i:s');
+                $lead->set('smartReminderAiSuggestedAt', $utcDate);
+            }
+
+            if (isset($result['recommended_action']) && is_string($result['recommended_action'])) {
+                $lead->set('smartReminderAiAction', $this->sanitizeSingleLineText($result['recommended_action'], 250));
+            }
+
+            if (isset($result['reason']) && is_string($result['reason'])) {
+                $lead->set('smartReminderAiReason', $this->sanitizeSingleLineText($result['reason'], 490));
+            }
+
+            $this->entityManager->saveEntity($lead, ['silent' => true]);
+        } catch (Throwable) {
+            // Non-fatal: failing to cache AI metadata on Lead must not fail recommendation response.
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $prefs
+     */
+    private function resolveDisplayTimeZone(array $prefs): DateTimeZone
+    {
+        $tzName = $prefs['timeZone'] ?? null;
+
+        if (is_string($tzName) && trim($tzName) !== '') {
+            try {
+                return new DateTimeZone(trim($tzName));
+            } catch (Throwable) {
+                // Fall back safely.
+            }
+        }
+
+        return $this->reminderConfig->getTimeZone();
     }
 
     /**
@@ -225,7 +304,7 @@ class FollowUpRecommendationService
             $ts = $item['timestamp'];
             try {
                 $ts = (new DateTimeImmutable($ts))->setTimezone($displayTz)->format(DateTimeImmutable::ATOM);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Keep original ISO timestamp if parsing fails.
             }
 
@@ -242,7 +321,7 @@ class FollowUpRecommendationService
             $ts = $item['timestamp'];
             try {
                 $ts = (new DateTimeImmutable($ts))->setTimezone($displayTz)->format(DateTimeImmutable::ATOM);
-            } catch (\Throwable) {
+            } catch (Throwable) {
                 // Keep original ISO timestamp if parsing fails.
             }
 
@@ -307,14 +386,13 @@ class FollowUpRecommendationService
 
     private function parseAndValidateSuggestedDate(string $value, DateTimeImmutable $nowUtc): ?DateTimeImmutable
     {
-        // Require explicit date and time with offset or Z to prevent ambiguous bare dates.
         if (!preg_match('/^\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(:\d{2})?(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/', $value)) {
             return null;
         }
 
         try {
             $parsed = new DateTimeImmutable($value);
-        } catch (\Throwable) {
+        } catch (Throwable) {
             return null;
         }
 
@@ -333,6 +411,42 @@ class FollowUpRecommendationService
 
     /**
      * @param array<string, mixed> $history
+     * @param array<string, mixed> $prefs
+     * @return array<string, mixed>
+     */
+    private function buildAiDisabledRecommendation(
+        Lead $lead,
+        array $history,
+        DateTimeImmutable $nowDisplay,
+        array $prefs,
+    ): array {
+        $suggested = $this->computeNextBusinessSlot($nowDisplay, (string) ($prefs['preferredTime'] ?? '10:00'));
+        $hasEmail = is_string($lead->get('emailAddress')) && trim((string) $lead->get('emailAddress')) !== '';
+        $doNotCall = (bool) $lead->get('doNotCall');
+        $recommendedAction = ($doNotCall || $hasEmail)
+            ? 'Send a follow-up email'
+            : 'Place an introductory follow-up call or verify lead email';
+
+        return [
+            'success' => true,
+            'suggested_follow_up' => $suggested->format(DateTimeImmutable::ATOM),
+            'confidence' => 'low',
+            'reason' => 'AI-suggested follow-up timing is disabled in your Smart Reminder preferences; scheduled using your preferred reminder time.',
+            'recommended_action' => $recommendedAction,
+            'source' => 'ai_disabled',
+            'ai_enabled' => false,
+            'use_lead_history' => (bool) ($prefs['useLeadHistory'] ?? true),
+            'fallback' => false,
+            'has_history' => (bool) $history['hasContactHistory'],
+            'interaction_count' => count($history['interactions']),
+            'upcoming_count' => count($history['upcoming']),
+            'model' => $this->groqConfig->getModel(),
+        ];
+    }
+
+    /**
+     * @param array<string, mixed> $history
+     * @param array<string, mixed> $prefs
      * @return array<string, mixed>
      */
     private function buildDeterministicFallback(
@@ -340,8 +454,9 @@ class FollowUpRecommendationService
         array $history,
         DateTimeImmutable $nowDisplay,
         SummarizationException $exception,
+        array $prefs,
     ): array {
-        $suggested = $this->computeNextBusinessSlot($nowDisplay);
+        $suggested = $this->computeNextBusinessSlot($nowDisplay, (string) ($prefs['preferredTime'] ?? '10:00'));
         $hasContactHistory = (bool) $history['hasContactHistory'];
         $interactions = $history['interactions'];
         $hasEmail = is_string($lead->get('emailAddress')) && trim((string) $lead->get('emailAddress')) !== '';
@@ -370,6 +485,8 @@ class FollowUpRecommendationService
             'reason' => $reason,
             'recommended_action' => $recommendedAction,
             'source' => 'deterministic_fallback',
+            'ai_enabled' => true,
+            'use_lead_history' => (bool) ($prefs['useLeadHistory'] ?? true),
             'fallback' => true,
             'fallback_reason' => $exception->getErrorCode(),
             'has_history' => $hasContactHistory,
@@ -379,17 +496,24 @@ class FollowUpRecommendationService
         ];
     }
 
-    private function computeNextBusinessSlot(DateTimeImmutable $nowDisplay): DateTimeImmutable
+    private function computeNextBusinessSlot(DateTimeImmutable $nowDisplay, string $preferredTime = '10:00'): DateTimeImmutable
     {
-        $hour = (int) $nowDisplay->format('G');
-        $dayOfWeek = (int) $nowDisplay->format('N'); // 1=Mon..7=Sun
+        $targetHour = 10;
+        $targetMinute = 0;
 
-        // If it's a weekday morning before 09:30, suggest 10:30 today; otherwise next weekday at 10:30.
-        if ($dayOfWeek <= 5 && $hour < 9) {
-            return $nowDisplay->setTime(10, 30, 0);
+        if (preg_match('/^([01]\d|2[0-3]):([0-5]\d)$/', $preferredTime, $matches) === 1) {
+            $targetHour = (int) $matches[1];
+            $targetMinute = (int) $matches[2];
         }
 
-        $candidate = $nowDisplay->add(new DateInterval('P1D'))->setTime(10, 30, 0);
+        $todaySlot = $nowDisplay->setTime($targetHour, $targetMinute, 0);
+        $dayOfWeek = (int) $nowDisplay->format('N'); // 1=Mon..7=Sun
+
+        if ($dayOfWeek <= 5 && $todaySlot > $nowDisplay) {
+            return $todaySlot;
+        }
+
+        $candidate = $nowDisplay->add(new DateInterval('P1D'))->setTime($targetHour, $targetMinute, 0);
         while ((int) $candidate->format('N') >= 6) {
             $candidate = $candidate->add(new DateInterval('P1D'));
         }

@@ -4,15 +4,17 @@ namespace Espo\Custom\Tools\SmartReminder;
 
 use DateTimeImmutable;
 use DateTimeZone;
+use Espo\Core\Field\LinkParent;
 use Espo\Core\Mail\Exceptions\SendingError;
 use Espo\Core\Utils\Log;
+use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
 use Throwable;
 
 /**
- * Evaluates Lead inactivity and sends idempotent reminder emails to assigned salespeople.
+ * Evaluates Lead inactivity and sends idempotent reminder emails/notifications respecting user preferences.
  */
 class SmartReminderService
 {
@@ -29,18 +31,31 @@ class SmartReminderService
         private SmartReminderConfig $config,
         private EspoReminderEmailDispatcher $emailDispatcher,
         private Log $log,
+        private SmartReminderPreferencesService $preferencesService,
     ) {}
 
     /**
-     * Evaluate reminder eligibility and inactivity metrics for a single Lead without sending email.
+     * Evaluate reminder eligibility and inactivity metrics for a single Lead without sending notifications.
      *
+     * @param ?array<string, mixed> $userPreferences
      * @return array<string, mixed>
      */
-    public function evaluateLead(Lead $lead, ?DateTimeImmutable $now = null): array
-    {
+    public function evaluateLead(
+        Lead $lead,
+        ?DateTimeImmutable $now = null,
+        ?array $userPreferences = null,
+    ): array {
         $utc = new DateTimeZone('UTC');
-        $displayTz = $this->config->getTimeZone();
         $nowUtc = ($now ?? new DateTimeImmutable('now', $utc))->setTimezone($utc);
+
+        $assignedUserId = $this->nullableString($lead->get('assignedUserId'));
+        $prefs = $userPreferences;
+        if ($prefs === null && $assignedUserId !== null) {
+            $prefs = $this->preferencesService->getForUserId($assignedUserId);
+        }
+
+        $displayTz = $this->resolveDisplayTimeZone($prefs);
+        $thresholdDays = $this->resolveThresholdDays($prefs);
 
         $history = $this->historyReader->read($lead, $nowUtc);
         /** @var ?DateTimeImmutable $lastContactedAt */
@@ -51,18 +66,32 @@ class SmartReminderService
 
         $elapsedSeconds = max(0, $nowUtc->getTimestamp() - $referenceAt->getTimestamp());
         $inactiveDays = intdiv($elapsedSeconds, 86400);
-        $thresholdDays = $this->config->getInactivityDays();
 
         $referenceKey = $this->buildReferenceKey($referenceAt, $hasContactHistory);
         $storedReference = $this->nullableString($lead->get('smartReminderLastContactReference'));
+        $storedStatus = $this->nullableString($lead->get('smartReminderStatus'));
         $alreadyRemindedForPeriod = $storedReference !== null && $storedReference === $referenceKey;
+        $isCompletedForPeriod = $storedStatus === 'Completed' && $alreadyRemindedForPeriod;
 
-        $eligibility = $this->checkEligibility($lead, $inactiveDays, $thresholdDays, $alreadyRemindedForPeriod);
+        $snoozedUntilUtc = $this->parseUtcDateTime($this->nullableString($lead->get('smartReminderSnoozedUntil')));
+        $isSnoozed = $snoozedUntilUtc !== null && $snoozedUntilUtc > $nowUtc;
+
+        $eligibility = $this->checkEligibility(
+            $lead,
+            $inactiveDays,
+            $thresholdDays,
+            $alreadyRemindedForPeriod,
+            $isCompletedForPeriod,
+            $isSnoozed
+        );
 
         $leadEmail = $this->extractValidEmailString($lead->get('emailAddress'));
-        $storedStatus = $this->nullableString($lead->get('smartReminderStatus'));
 
-        if (!$eligibility['eligible'] && $eligibility['reason'] === 'already_reminded') {
+        if ($isCompletedForPeriod) {
+            $reminderStatus = 'Completed';
+        } elseif ($isSnoozed) {
+            $reminderStatus = 'Snoozed';
+        } elseif (!$eligibility['eligible'] && $eligibility['reason'] === 'already_reminded') {
             $reminderStatus = 'Reminded';
         } elseif ($inactiveDays < $thresholdDays && $hasContactHistory) {
             $reminderStatus = 'Contacted';
@@ -74,17 +103,10 @@ class SmartReminderService
             $reminderStatus = 'Pending';
         }
 
-        $lastSentRaw = $this->nullableString($lead->get('smartReminderLastSentAt'));
-        $lastSentFormatted = null;
-        if ($lastSentRaw !== null) {
-            try {
-                $lastSentFormatted = (new DateTimeImmutable($lastSentRaw, $utc))
-                    ->setTimezone($displayTz)
-                    ->format(DateTimeImmutable::ATOM);
-            } catch (Throwable) {
-                $lastSentFormatted = $lastSentRaw;
-            }
-        }
+        $lastSentFormatted = $this->formatStoredDate($this->nullableString($lead->get('smartReminderLastSentAt')), $utc, $displayTz);
+        $snoozedUntilFormatted = $snoozedUntilUtc?->setTimezone($displayTz)->format(DateTimeImmutable::ATOM);
+        $completedAtFormatted = $this->formatStoredDate($this->nullableString($lead->get('smartReminderCompletedAt')), $utc, $displayTz);
+        $aiSuggestedFormatted = $this->formatStoredDate($this->nullableString($lead->get('smartReminderAiSuggestedAt')), $utc, $displayTz);
 
         return [
             'leadId' => (string) $lead->getId(),
@@ -106,6 +128,11 @@ class SmartReminderService
             'ineligibilityReason' => $eligibility['reason'],
             'reminderStatus' => $reminderStatus,
             'lastReminderSentAt' => $lastSentFormatted,
+            'snoozedUntil' => $snoozedUntilFormatted,
+            'completedAt' => $completedAtFormatted,
+            'aiSuggestedFollowUp' => $aiSuggestedFormatted,
+            'aiRecommendedAction' => $this->nullableString($lead->get('smartReminderAiAction')),
+            'aiReason' => $this->nullableString($lead->get('smartReminderAiReason')),
             'timeZone' => $displayTz->getName(),
             'suggestedNextAction' => $this->determineNextAction($lead, $leadEmail !== null, $hasContactHistory, $inactiveDays),
             'recordUrl' => $this->buildRecordUrl((string) $lead->getId()),
@@ -113,7 +140,7 @@ class SmartReminderService
     }
 
     /**
-     * Evaluate and (when eligible) dispatch a reminder email for a single Lead.
+     * Evaluate and (when eligible) dispatch reminder notifications for a single Lead.
      *
      * @return array<string, mixed>
      */
@@ -121,7 +148,13 @@ class SmartReminderService
     {
         $utc = new DateTimeZone('UTC');
         $nowUtc = ($now ?? new DateTimeImmutable('now', $utc))->setTimezone($utc);
-        $evaluation = $this->evaluateLead($lead, $nowUtc);
+
+        $assignedUserId = $this->nullableString($lead->get('assignedUserId'));
+        $prefs = $assignedUserId !== null
+            ? $this->preferencesService->getForUserId($assignedUserId)
+            : null;
+
+        $evaluation = $this->evaluateLead($lead, $nowUtc, $prefs);
 
         if (!$evaluation['eligible']) {
             return [
@@ -132,7 +165,37 @@ class SmartReminderService
             ];
         }
 
-        if (!$this->emailDispatcher->isConfigured()) {
+        if ($prefs !== null && !($prefs['enabled'] ?? true)) {
+            return [
+                'leadId' => $evaluation['leadId'],
+                'action' => 'skipped',
+                'reason' => 'reminders_disabled_by_user',
+                'evaluation' => $evaluation,
+            ];
+        }
+
+        if ($prefs !== null && !$this->isWithinOrPastPreferredWindow($nowUtc, $prefs)) {
+            return [
+                'leadId' => $evaluation['leadId'],
+                'action' => 'skipped',
+                'reason' => 'before_preferred_reminder_time',
+                'evaluation' => $evaluation,
+            ];
+        }
+
+        $sendEmail = $prefs === null || (bool) ($prefs['emailNotifications'] ?? true);
+        $sendInApp = $prefs !== null && (bool) ($prefs['inAppNotifications'] ?? false);
+
+        if (!$sendEmail && !$sendInApp) {
+            return [
+                'leadId' => $evaluation['leadId'],
+                'action' => 'skipped',
+                'reason' => 'notifications_disabled_by_user',
+                'evaluation' => $evaluation,
+            ];
+        }
+
+        if ($sendEmail && !$this->emailDispatcher->isConfigured() && !$sendInApp) {
             $this->log->warning('Smart lead reminder skipped: outbound CRM email is not configured.', [
                 'leadId' => $evaluation['leadId'],
             ]);
@@ -160,41 +223,65 @@ class SmartReminderService
             ];
         }
 
-        $maxRetries = $this->config->getMaxRetries();
+        $emailSent = false;
         $lastException = null;
-        $sent = false;
 
-        for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
-            try {
-                $this->emailDispatcher->send(
-                    $recipient,
-                    $subject,
-                    $body,
-                    Lead::ENTITY_TYPE,
-                    (string) $lead->getId()
-                );
-                $sent = true;
-                break;
-            } catch (SendingError $e) {
-                $lastException = $e;
-                $this->log->warning('Transient error sending smart lead reminder email.', [
+        if ($sendEmail && $this->emailDispatcher->isConfigured()) {
+            $maxRetries = $this->config->getMaxRetries();
+
+            for ($attempt = 0; $attempt <= $maxRetries; $attempt++) {
+                try {
+                    $this->emailDispatcher->send(
+                        $recipient,
+                        $subject,
+                        $body,
+                        Lead::ENTITY_TYPE,
+                        (string) $lead->getId()
+                    );
+                    $emailSent = true;
+                    break;
+                } catch (SendingError $e) {
+                    $lastException = $e;
+                    $this->log->warning('Transient error sending smart lead reminder email.', [
+                        'leadId' => $evaluation['leadId'],
+                        'attempt' => $attempt + 1,
+                        'maxAttempts' => $maxRetries + 1,
+                        'error' => $this->truncateError($e->getMessage()),
+                    ]);
+                } catch (Throwable $e) {
+                    $lastException = $e;
+                    $this->log->error('Unexpected failure sending smart lead reminder email.', [
+                        'leadId' => $evaluation['leadId'],
+                        'error' => $this->truncateError($e->getMessage()),
+                    ]);
+                    break;
+                }
+            }
+
+            if (!$emailSent && !$sendInApp) {
+                $errorMsg = $lastException !== null ? $this->truncateError($lastException->getMessage()) : 'Email delivery failed.';
+                $lead->set('smartReminderLastError', $errorMsg);
+                $this->entityManager->saveEntity($lead, ['silent' => true]);
+
+                return [
                     'leadId' => $evaluation['leadId'],
-                    'attempt' => $attempt + 1,
-                    'maxAttempts' => $maxRetries + 1,
-                    'error' => $this->truncateError($e->getMessage()),
-                ]);
-            } catch (Throwable $e) {
-                $lastException = $e;
-                $this->log->error('Unexpected failure sending smart lead reminder email.', [
-                    'leadId' => $evaluation['leadId'],
-                    'error' => $this->truncateError($e->getMessage()),
-                ]);
-                break;
+                    'action' => 'failed',
+                    'reason' => 'email_delivery_failed',
+                    'error' => $errorMsg,
+                    'evaluation' => $evaluation,
+                ];
             }
         }
 
-        if (!$sent) {
-            $errorMsg = $lastException !== null ? $this->truncateError($lastException->getMessage()) : 'Email delivery failed.';
+        $inAppSent = false;
+        if ($sendInApp && $evaluation['assignedUserId'] !== null) {
+            $inAppSent = $this->createInAppNotification($lead, $evaluation);
+        }
+
+        if (!$emailSent && !$inAppSent) {
+            $errorMsg = $lastException !== null
+                ? $this->truncateError($lastException->getMessage())
+                : 'No reminder notification channel succeeded.';
             $lead->set('smartReminderLastError', $errorMsg);
             $this->entityManager->saveEntity($lead, ['silent' => true]);
 
@@ -218,6 +305,8 @@ class SmartReminderService
             'leadId' => $evaluation['leadId'],
             'assignedUserId' => $evaluation['assignedUserId'],
             'inactiveDays' => $evaluation['inactiveDays'],
+            'emailSent' => $emailSent,
+            'inAppSent' => $inAppSent,
         ]);
 
         return [
@@ -226,6 +315,8 @@ class SmartReminderService
             'recipient' => $recipient,
             'subject' => $subject,
             'body' => $body,
+            'emailSent' => $emailSent,
+            'inAppSent' => $inAppSent,
             'evaluation' => $evaluation,
         ];
     }
@@ -277,6 +368,97 @@ class SmartReminderService
     }
 
     /**
+     * @param array<string, mixed> $evaluation
+     */
+    private function createInAppNotification(Lead $lead, array $evaluation): bool
+    {
+        try {
+            $notification = $this->entityManager->getNewEntity(Notification::ENTITY_TYPE);
+
+            if (!$notification instanceof Notification) {
+                return false;
+            }
+
+            $userId = (string) $evaluation['assignedUserId'];
+            $days = (int) $evaluation['inactiveDays'];
+
+            $notification
+                ->setType(Notification::TYPE_MESSAGE)
+                ->setUserId($userId)
+                ->setMessage(sprintf('Smart Reminder: {entity} has had no logged contact for %d day(s).', $days))
+                ->setData((object) [
+                    'entityType' => Lead::ENTITY_TYPE,
+                    'entityId' => $evaluation['leadId'],
+                    'entityName' => $evaluation['leadName'],
+                    'userId' => $userId,
+                    'userName' => $evaluation['assignedUserName'] ?? 'Sales Rep',
+                    'style' => 'warning',
+                ])
+                ->setRelated(LinkParent::create(Lead::ENTITY_TYPE, (string) $evaluation['leadId']));
+
+            $this->entityManager->saveEntity($notification);
+
+            return true;
+        } catch (Throwable $e) {
+            $this->log->warning('Unable to create in-app notification for smart lead reminder.', [
+                'leadId' => $evaluation['leadId'],
+                'error' => $this->truncateError($e->getMessage()),
+            ]);
+
+            return false;
+        }
+    }
+
+    /**
+     * @param array<string, mixed> $prefs
+     */
+    private function isWithinOrPastPreferredWindow(DateTimeImmutable $nowUtc, array $prefs): bool
+    {
+        $preferredTime = isset($prefs['preferredTime']) && is_string($prefs['preferredTime'])
+            ? $prefs['preferredTime']
+            : SmartReminderPreferencesService::DEFAULT_PREFERRED_TIME;
+
+        if (preg_match('/^(\d{2}):(\d{2})$/', $preferredTime, $matches) !== 1) {
+            return true;
+        }
+
+        $tz = $this->resolveDisplayTimeZone($prefs);
+        $nowLocal = $nowUtc->setTimezone($tz);
+        $targetMinutes = ((int) $matches[1]) * 60 + ((int) $matches[2]);
+        $currentMinutes = ((int) $nowLocal->format('H')) * 60 + ((int) $nowLocal->format('i'));
+
+        return $currentMinutes >= $targetMinutes;
+    }
+
+    /**
+     * @param ?array<string, mixed> $prefs
+     */
+    private function resolveDisplayTimeZone(?array $prefs): DateTimeZone
+    {
+        if ($prefs !== null && isset($prefs['timeZone']) && is_string($prefs['timeZone']) && trim($prefs['timeZone']) !== '') {
+            try {
+                return new DateTimeZone(trim($prefs['timeZone']));
+            } catch (Throwable) {
+                // Fall back to global config timezone.
+            }
+        }
+
+        return $this->config->getTimeZone();
+    }
+
+    /**
+     * @param ?array<string, mixed> $prefs
+     */
+    private function resolveThresholdDays(?array $prefs): int
+    {
+        if ($prefs !== null && isset($prefs['inactivityDays']) && is_int($prefs['inactivityDays']) && $prefs['inactivityDays'] >= 1) {
+            return $prefs['inactivityDays'];
+        }
+
+        return $this->config->getInactivityDays();
+    }
+
+    /**
      * @return array{
      *   eligible: bool,
      *   reason: ?string,
@@ -290,6 +472,8 @@ class SmartReminderService
         int $inactiveDays,
         int $thresholdDays,
         bool $alreadyRemindedForPeriod,
+        bool $isCompletedForPeriod,
+        bool $isSnoozed,
     ): array {
         $assignedUserId = $this->nullableString($lead->get('assignedUserId'));
         $assignedUserName = $this->nullableString($lead->get('assignedUserName'));
@@ -317,6 +501,14 @@ class SmartReminderService
         $convertedAt = $this->nullableString($lead->get('convertedAt'));
         if (in_array($status, self::INELIGIBLE_STATUSES, true) || $convertedAt !== null) {
             return $this->ineligible('converted_or_inactive_status', $assignedUserId, $assignedUserName, $assignedUserEmail);
+        }
+
+        if ($isCompletedForPeriod) {
+            return $this->ineligible('already_completed', $assignedUserId, $assignedUserName, $assignedUserEmail);
+        }
+
+        if ($isSnoozed) {
+            return $this->ineligible('snoozed', $assignedUserId, $assignedUserName, $assignedUserEmail);
         }
 
         if ($assignedUserId === null) {
@@ -437,6 +629,7 @@ HTML;
     private function resolveLeadName(Lead $lead): string
     {
         $name = $this->nullableString($lead->get('name'));
+
         if ($name !== null) {
             return $name;
         }
@@ -459,18 +652,15 @@ HTML;
         return $this->config->getSiteUrl() . '/#Lead/view/' . rawurlencode($leadId);
     }
 
-    private function extractValidEmailString(mixed $value): ?string
+    private function extractValidEmailString(mixed $raw): ?string
     {
-        if (!is_string($value)) {
+        $email = $this->nullableString($raw);
+
+        if ($email === null || !filter_var($email, FILTER_VALIDATE_EMAIL)) {
             return null;
         }
 
-        $trimmed = trim($value);
-        if ($trimmed === '' || filter_var($trimmed, FILTER_VALIDATE_EMAIL) === false) {
-            return null;
-        }
-
-        return $trimmed;
+        return $email;
     }
 
     private function nullableString(mixed $value): ?string
@@ -484,19 +674,39 @@ HTML;
         return $trimmed === '' ? null : $trimmed;
     }
 
-    private function truncateError(string $message): string
+    private function parseUtcDateTime(?string $raw): ?DateTimeImmutable
     {
-        $clean = preg_replace('/\s+/u', ' ', trim($message)) ?? 'Email error';
-
-        if (mb_strlen($clean, 'UTF-8') > 240) {
-            return mb_substr($clean, 0, 237, 'UTF-8') . '...';
+        if ($raw === null) {
+            return null;
         }
 
-        return $clean;
+        try {
+            return new DateTimeImmutable($raw, new DateTimeZone('UTC'));
+        } catch (Throwable) {
+            return null;
+        }
     }
 
-    private function escapeHtml(string $value): string
+    private function formatStoredDate(?string $raw, DateTimeZone $utc, DateTimeZone $displayTz): ?string
     {
-        return htmlspecialchars($value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
+        $parsed = $this->parseUtcDateTime($raw);
+
+        if ($parsed === null) {
+            return $raw;
+        }
+
+        return $parsed->setTimezone($displayTz)->format(DateTimeImmutable::ATOM);
+    }
+
+    private function truncateError(string $message): string
+    {
+        $clean = trim(preg_replace('/\s+/', ' ', $message) ?? $message);
+
+        return mb_substr($clean, 0, 250, 'UTF-8');
+    }
+
+    private function escapeHtml(mixed $value): string
+    {
+        return htmlspecialchars((string) $value, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
     }
 }
