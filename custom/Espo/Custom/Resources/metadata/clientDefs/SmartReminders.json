@@ -1,0 +1,5 @@
+{
+    "controller": "custom:controllers/smart-reminders",
+    "iconClass": "fas fa-bell",
+    "color": "#4A90D9"
+}

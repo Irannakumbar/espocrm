@@ -74,6 +74,12 @@ define('custom:views/lead/record/panels/smart-reminder', ['views/record/panels/s
                         </div>
                     </div>
                 </div>
+
+                <div class="margin-top-sm text-right">
+                    <a href="#SmartReminders" class="small">
+                        <span class="fas fa-bell"></span> Open Smart Reminders Dashboard
+                    </a>
+                </div>
             </div>
         `,
 
@@ -164,11 +170,11 @@ define('custom:views/lead/record/panels/smart-reminder', ['views/record/panels/s
             $badge.text(status);
             $badge.removeClass('label-default label-warning label-success label-info label-danger');
 
-            if (status === 'Reminded') {
+            if (status === 'Reminded' || status === 'Overdue') {
                 $badge.addClass('label-warning');
-            } else if (status === 'Contacted') {
+            } else if (status === 'Contacted' || status === 'Completed') {
                 $badge.addClass('label-success');
-            } else if (status === 'Skipped') {
+            } else if (status === 'Skipped' || status === 'Snoozed') {
                 $badge.addClass('label-info');
             } else {
                 $badge.addClass('label-default');
