@@ -16,6 +16,7 @@ use Espo\Custom\Tools\AiSummarizer\SummarizationException;
 use Espo\Custom\Tools\SmartReminder\FollowUpRecommendationService;
 use Espo\Custom\Tools\SmartReminder\LeadHistoryReader;
 use Espo\Custom\Tools\SmartReminder\SmartReminderConfig;
+use Espo\Custom\Tools\SmartReminder\SmartReminderPreferencesService;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
@@ -32,6 +33,7 @@ class FollowUpRecommendationServiceTest extends TestCase
     private Config $coreConfig;
     private SmartReminderConfig $reminderConfig;
     private Log $log;
+    private SmartReminderPreferencesService $preferencesService;
     private FollowUpRecommendationService $service;
 
     protected function setUp(): void
@@ -44,6 +46,19 @@ class FollowUpRecommendationServiceTest extends TestCase
         $this->historyReader = $this->createMock(LeadHistoryReader::class);
         $this->coreConfig = $this->createMock(Config::class);
         $this->log = $this->createMock(Log::class);
+        $this->preferencesService = $this->createMock(SmartReminderPreferencesService::class);
+
+        $this->preferencesService->method('getMyPreferences')->willReturn([
+            'enabled' => true,
+            'inactivityDays' => 3,
+            'preferredTime' => '10:30',
+            'timeZone' => 'Asia/Kolkata',
+            'emailNotifications' => true,
+            'inAppNotifications' => true,
+            'aiEnabled' => true,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
 
         $this->groqConfig->method('getModel')->willReturn('openai/gpt-oss-20b');
         $this->groqConfig->method('getApiKey')->willReturn('gsk_test_secret_must_never_leak');
@@ -67,6 +82,7 @@ class FollowUpRecommendationServiceTest extends TestCase
             $this->historyReader,
             $this->reminderConfig,
             $this->log,
+            $this->preferencesService,
         );
     }
 
@@ -288,5 +304,55 @@ class FollowUpRecommendationServiceTest extends TestCase
 
         $this->expectException(Forbidden::class);
         $this->service->suggestTiming('lead-acl');
+    }
+
+    public function testRespectsAiDisabledPreferenceWithoutCallingGroq(): void
+    {
+        $this->mockAuthenticatedUser();
+        $lead = $this->createLeadMock('lead-ai-off');
+        $this->mockAuthorizedLead($lead, 'lead-ai-off', true);
+
+        $now = new DateTimeImmutable('2026-12-07T08:00:00Z');
+        $this->historyReader->method('read')->willReturn([
+            'lastContactedAt' => null,
+            'referenceAt' => new DateTimeImmutable('2026-12-01T08:00:00Z'),
+            'hasContactHistory' => false,
+            'interactions' => [],
+            'upcoming' => [],
+        ]);
+
+        $aiOffPrefs = $this->createMock(SmartReminderPreferencesService::class);
+        $aiOffPrefs->method('getMyPreferences')->willReturn([
+            'enabled' => true,
+            'inactivityDays' => 3,
+            'preferredTime' => '15:00',
+            'timeZone' => 'Asia/Kolkata',
+            'emailNotifications' => true,
+            'inAppNotifications' => true,
+            'aiEnabled' => false,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
+
+        $this->groqClient->expects($this->never())->method('requestStructuredCompletion');
+
+        $svc = new FollowUpRecommendationService(
+            $this->acl,
+            $this->entityManager,
+            $this->user,
+            $this->groqClient,
+            $this->groqConfig,
+            $this->historyReader,
+            $this->reminderConfig,
+            $this->log,
+            $aiOffPrefs,
+        );
+
+        $result = $svc->suggestTiming('lead-ai-off', $now);
+
+        $this->assertTrue($result['success']);
+        $this->assertSame('ai_disabled', $result['source']);
+        $this->assertFalse($result['ai_enabled']);
+        $this->assertSame('2026-12-07T15:00:00+05:30', $result['suggested_follow_up']);
     }
 }

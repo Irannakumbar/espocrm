@@ -10,7 +10,9 @@ use Espo\Core\Utils\Log;
 use Espo\Custom\Tools\SmartReminder\EspoReminderEmailDispatcher;
 use Espo\Custom\Tools\SmartReminder\LeadHistoryReader;
 use Espo\Custom\Tools\SmartReminder\SmartReminderConfig;
+use Espo\Custom\Tools\SmartReminder\SmartReminderPreferencesService;
 use Espo\Custom\Tools\SmartReminder\SmartReminderService;
+use Espo\Entities\Notification;
 use Espo\Entities\User;
 use Espo\Modules\Crm\Entities\Lead;
 use Espo\ORM\EntityManager;
@@ -24,6 +26,7 @@ class SmartReminderServiceTest extends TestCase
     private SmartReminderConfig $reminderConfig;
     private EspoReminderEmailDispatcher $dispatcher;
     private Log $log;
+    private SmartReminderPreferencesService $preferencesService;
     private SmartReminderService $service;
 
     protected function setUp(): void
@@ -33,6 +36,19 @@ class SmartReminderServiceTest extends TestCase
         $this->coreConfig = $this->createMock(Config::class);
         $this->dispatcher = $this->createMock(EspoReminderEmailDispatcher::class);
         $this->log = $this->createMock(Log::class);
+        $this->preferencesService = $this->createMock(SmartReminderPreferencesService::class);
+
+        $this->preferencesService->method('getForUserId')->willReturn([
+            'enabled' => true,
+            'inactivityDays' => 3,
+            'preferredTime' => '08:00',
+            'timeZone' => 'UTC',
+            'emailNotifications' => true,
+            'inAppNotifications' => false,
+            'aiEnabled' => true,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
 
         $this->coreConfig->method('get')->willReturnCallback(static function (string $key): mixed {
             return match ($key) {
@@ -55,6 +71,7 @@ class SmartReminderServiceTest extends TestCase
             $this->reminderConfig,
             $this->dispatcher,
             $this->log,
+            $this->preferencesService,
         );
     }
 
@@ -350,12 +367,26 @@ class SmartReminderServiceTest extends TestCase
             };
         });
 
+        $kolkataPrefs = $this->createMock(SmartReminderPreferencesService::class);
+        $kolkataPrefs->method('getForUserId')->willReturn([
+            'enabled' => true,
+            'inactivityDays' => 3,
+            'preferredTime' => '08:00',
+            'timeZone' => 'Asia/Kolkata',
+            'emailNotifications' => true,
+            'inAppNotifications' => false,
+            'aiEnabled' => true,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
+
         $service = new SmartReminderService(
             $this->entityManager,
             $this->historyReader,
             new SmartReminderConfig($kolkataConfig),
             $this->dispatcher,
             $this->log,
+            $kolkataPrefs,
         );
 
         ['lead' => $lead] = $this->createLeadDouble('lead-tz', []);
@@ -393,5 +424,84 @@ class SmartReminderServiceTest extends TestCase
         $this->assertSame('reminded', $atResult['action']);
         $this->assertSame(3, $atResult['evaluation']['inactiveDays']);
         $this->assertSame('Asia/Kolkata', $atResult['evaluation']['timeZone']);
+    }
+
+    public function testRespectsUserDisabledAndInAppNotificationPreferences(): void
+    {
+        ['lead' => $lead] = $this->createLeadDouble('lead-prefs', []);
+        $this->mockAssignedUser('sales-1', 'rep@crm.example');
+
+        $lastContact = new DateTimeImmutable('2026-12-01T09:00:00Z');
+        $now = new DateTimeImmutable('2026-12-06T12:00:00Z');
+        $this->historyReader->method('read')->willReturn([
+            'lastContactedAt' => $lastContact,
+            'referenceAt' => $lastContact,
+            'hasContactHistory' => true,
+            'interactions' => [],
+            'upcoming' => [],
+        ]);
+
+        $disabledPrefs = $this->createMock(SmartReminderPreferencesService::class);
+        $disabledPrefs->method('getForUserId')->willReturn([
+            'enabled' => false,
+            'inactivityDays' => 3,
+            'preferredTime' => '10:00',
+            'timeZone' => 'UTC',
+            'emailNotifications' => true,
+            'inAppNotifications' => true,
+            'aiEnabled' => true,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
+
+        $disabledService = new SmartReminderService(
+            $this->entityManager,
+            $this->historyReader,
+            $this->reminderConfig,
+            $this->dispatcher,
+            $this->log,
+            $disabledPrefs,
+        );
+
+        $skipped = $disabledService->processLead($lead, $now);
+        $this->assertSame('skipped', $skipped['action']);
+        $this->assertSame('reminders_disabled_by_user', $skipped['reason']);
+
+        $inAppOnlyPrefs = $this->createMock(SmartReminderPreferencesService::class);
+        $inAppOnlyPrefs->method('getForUserId')->willReturn([
+            'enabled' => true,
+            'inactivityDays' => 3,
+            'preferredTime' => '10:00',
+            'timeZone' => 'UTC',
+            'emailNotifications' => false,
+            'inAppNotifications' => true,
+            'aiEnabled' => true,
+            'useLeadHistory' => true,
+            'defaults' => [],
+        ]);
+
+        $notification = $this->createMock(Notification::class);
+        $notification->method('setType')->willReturnSelf();
+        $notification->method('setUserId')->willReturnSelf();
+        $notification->method('setMessage')->willReturnSelf();
+        $notification->method('setData')->willReturnSelf();
+        $notification->method('setRelated')->willReturnSelf();
+
+        $this->entityManager->method('getNewEntity')->with(Notification::ENTITY_TYPE)->willReturn($notification);
+        $this->dispatcher->expects($this->never())->method('send');
+
+        $inAppService = new SmartReminderService(
+            $this->entityManager,
+            $this->historyReader,
+            $this->reminderConfig,
+            $this->dispatcher,
+            $this->log,
+            $inAppOnlyPrefs,
+        );
+
+        $reminded = $inAppService->processLead($lead, $now);
+        $this->assertSame('reminded', $reminded['action']);
+        $this->assertFalse($reminded['emailSent']);
+        $this->assertTrue($reminded['inAppSent']);
     }
 }
