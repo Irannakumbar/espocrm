@@ -445,24 +445,23 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                 this.switchTab(tab);
             },
             'click [data-action="reloadAll"]': function () {
-                this.loadDashboard();
-                this.loadPreferences();
+                this.loadDashboard(true);
             },
             'click [data-action="filterStatus"]': function (e) {
                 const status = e.currentTarget.dataset.status || 'all';
                 this.currentFilter = status;
                 this.updateFilterActiveUi();
-                this.loadDashboard();
+                this.applyFilterOrFetch();
             },
             'click [data-action="applySearch"]': function () {
                 this.currentSearch = this.$el.find('[data-role="search-input"]').val() || '';
-                this.loadDashboard();
+                this.applyFilterOrFetch();
             },
             'keydown [data-role="search-input"]': function (e) {
                 if (e.key === 'Enter') {
                     e.preventDefault();
                     this.currentSearch = this.$el.find('[data-role="search-input"]').val() || '';
-                    this.loadDashboard();
+                    this.applyFilterOrFetch();
                 }
             },
             'click [data-action="completeReminder"]': function (e) {
@@ -500,13 +499,18 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
             this.busyLeadMap = {};
             this.preferences = null;
             this.dashboardData = null;
+            this.allDashboardData = null;
         },
 
         afterRender: function () {
             this.switchTab(this.activeTab, false);
             this.updateFilterActiveUi();
-            this.loadDashboard();
-            this.loadPreferences();
+
+            if (this.activeTab === 'settings') {
+                this.loadPreferences();
+            } else {
+                this.loadDashboard(true);
+            }
         },
 
         switchTab: function (tab, updateHash = true) {
@@ -522,11 +526,19 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                 $settingsSection.removeClass('hidden');
                 $dashBtn.removeClass('active');
                 $settingsBtn.addClass('active');
+
+                if (!this.preferences && !this.isLoadingPreferences) {
+                    this.loadPreferences();
+                }
             } else {
                 $settingsSection.addClass('hidden');
                 $dashSection.removeClass('hidden');
                 $settingsBtn.removeClass('active');
                 $dashBtn.addClass('active');
+
+                if (!this.allDashboardData && !this.isLoadingDashboard) {
+                    this.loadDashboard(true);
+                }
             }
 
             if (updateHash && this.getRouter()) {
@@ -543,9 +555,49 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
             this.$el.find('.sr-toolbar [data-action="filterStatus"][data-status="' + this.currentFilter + '"]').addClass('active');
         },
 
-        loadDashboard: function () {
+        applyFilterOrFetch: function () {
+            if (!this.allDashboardData || !Array.isArray(this.allDashboardData.reminders)) {
+                this.loadDashboard(true);
+
+                return;
+            }
+
+            const filter = this.currentFilter || 'all';
+            const needle = (this.currentSearch || '').trim().toLowerCase();
+
+            const filtered = this.allDashboardData.reminders.filter(item => {
+                if (filter !== 'all' && item.dashboardStatus !== filter) {
+                    return false;
+                }
+
+                if (needle !== '') {
+                    const hay = [item.leadName, item.emailAddress, item.companyName]
+                        .filter(Boolean)
+                        .join(' ')
+                        .toLowerCase();
+
+                    return hay.includes(needle);
+                }
+
+                return true;
+            });
+
+            this.dashboardData = {
+                ...this.allDashboardData,
+                reminders: filtered,
+                filter: filter,
+            };
+
+            this.renderDashboard(this.dashboardData);
+        },
+
+        loadDashboard: function (forceRefresh = false) {
             if (this.isLoadingDashboard) {
                 return;
+            }
+
+            if (forceRefresh) {
+                this.allDashboardData = null;
             }
 
             this.isLoadingDashboard = true;
@@ -554,15 +606,9 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
             this.$el.find('[data-role="dashboard-empty"]').addClass('hidden');
             this.$el.find('[data-role="dashboard-table-wrap"]').addClass('hidden');
 
-            const query = {
-                status: this.currentFilter,
-            };
-
-            if (this.currentSearch && this.currentSearch.trim() !== '') {
-                query.search = this.currentSearch.trim();
-            }
-
-            Espo.Ajax.getRequest('SmartReminder/dashboard', query, {
+            Espo.Ajax.getRequest('SmartReminder/dashboard', {
+                status: 'all',
+            }, {
                 error: xhr => {
                     if (xhr && typeof xhr === 'object') {
                         xhr.errorIsHandled = true;
@@ -570,8 +616,14 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                 },
             })
                 .then(response => {
-                    this.dashboardData = response;
-                    this.renderDashboard(response);
+                    this.allDashboardData = response;
+
+                    if (response && response.preferences) {
+                        this.preferences = response.preferences;
+                        this.populatePreferencesForm(response.preferences);
+                    }
+
+                    this.applyFilterOrFetch();
                 })
                 .catch(xhr => {
                     this.showBanner(
@@ -713,7 +765,7 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                     };
                     Espo.Ui.success(labels[action] || 'Reminder updated.');
                     delete this.busyLeadMap[leadId];
-                    this.loadDashboard();
+                    this.loadDashboard(true);
                 })
                 .catch(xhr => {
                     delete this.busyLeadMap[leadId];
@@ -838,7 +890,7 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                     }
                     this.showBanner('settings-success', 'Your Smart Reminder preferences have been saved.');
                     Espo.Ui.success('Smart Reminder preferences saved.');
-                    this.loadDashboard();
+                    this.allDashboardData = null;
                 })
                 .catch(xhr => {
                     this.showBanner(
@@ -874,7 +926,7 @@ define('custom:views/smart-reminders/index', ['view'], function (Dep) {
                     }
                     this.showBanner('settings-success', 'Smart Reminder preferences have been reset to defaults.');
                     Espo.Ui.success('Preferences reset to defaults.');
-                    this.loadDashboard();
+                    this.allDashboardData = null;
                 })
                 .catch(xhr => {
                     this.showBanner(

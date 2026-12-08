@@ -1,0 +1,13 @@
+{
+    "indexes": {
+        "parentDeletedDateSent": {
+            "columns": [
+                "parentId",
+                "parentType",
+                "deleted",
+                "dateSent",
+                "status"
+            ]
+        }
+    }
+}

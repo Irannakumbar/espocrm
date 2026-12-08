@@ -50,6 +50,7 @@ class SmartReminderDashboardService
         private SmartReminderPreferencesService $preferencesService,
         private SmartReminderService $smartReminderService,
         private FollowUpRecommendationService $recommendationService,
+        private LeadHistoryReader $historyReader,
     ) {}
 
     /**
@@ -93,15 +94,9 @@ class SmartReminderDashboardService
             ->clone($query)
             ->find();
 
-        $counts = [
-            'total' => 0,
-            'pending' => 0,
-            'completed' => 0,
-            'overdue' => 0,
-            'snoozed' => 0,
-        ];
-
-        $items = [];
+        $accessibleLeads = [];
+        $leadIds = [];
+        $assignedUserIds = [];
 
         foreach ($leads as $lead) {
             if (!$lead instanceof Lead) {
@@ -112,7 +107,55 @@ class SmartReminderDashboardService
                 continue;
             }
 
-            $item = $this->buildDashboardRow($lead, $prefs, $nowUtc);
+            $accessibleLeads[] = $lead;
+            $leadIds[] = (string) $lead->getId();
+
+            $assignedUserId = $lead->get('assignedUserId');
+            if (is_string($assignedUserId) && trim($assignedUserId) !== '') {
+                $assignedUserIds[trim($assignedUserId)] = true;
+            }
+        }
+
+        $lastContactedByLead = $leadIds !== [] ? $this->historyReader->readLastContactedBatch($leadIds) : [];
+        $usersById = $this->loadUsersById(array_keys($assignedUserIds));
+
+        $counts = [
+            'total' => 0,
+            'pending' => 0,
+            'completed' => 0,
+            'overdue' => 0,
+            'snoozed' => 0,
+        ];
+
+        $items = [];
+
+        foreach ($accessibleLeads as $lead) {
+            $leadId = (string) $lead->getId();
+            $assignedUserId = $lead->get('assignedUserId');
+            $preloadedUser = (is_string($assignedUserId) && isset($usersById[trim($assignedUserId)]))
+                ? $usersById[trim($assignedUserId)]
+                : null;
+
+            $preloadedHistory = null;
+            if (array_key_exists($leadId, $lastContactedByLead)) {
+                $lastContactedAt = $lastContactedByLead[$leadId];
+                $createdAtRaw = $lead->get('createdAt');
+                try {
+                    $createdAt = is_string($createdAtRaw) && trim($createdAtRaw) !== ''
+                        ? new DateTimeImmutable(trim($createdAtRaw), $utc)
+                        : $nowUtc;
+                } catch (\Throwable) {
+                    $createdAt = $nowUtc;
+                }
+
+                $preloadedHistory = [
+                    'lastContactedAt' => $lastContactedAt,
+                    'referenceAt' => $lastContactedAt ?? $createdAt,
+                    'hasContactHistory' => $lastContactedAt !== null,
+                ];
+            }
+
+            $item = $this->buildDashboardRow($lead, $prefs, $nowUtc, $preloadedHistory, $preloadedUser);
             $dashboardStatus = $item['dashboardStatus'];
 
             $counts['total']++;
@@ -220,7 +263,6 @@ class SmartReminderDashboardService
             $lead->set([
                 'smartReminderStatus' => 'Snoozed',
                 'smartReminderSnoozedUntil' => $snoozeUntil->format('Y-m-d H:i:s'),
-                'smartReminderLastContactReference' => $evaluation['referenceKey'],
                 'smartReminderLastError' => null,
             ]);
             $this->entityManager->saveEntity($lead, ['silent' => true]);
@@ -258,11 +300,17 @@ class SmartReminderDashboardService
 
     /**
      * @param array<string, mixed> $prefs
+     * @param ?array{lastContactedAt: ?DateTimeImmutable, referenceAt: DateTimeImmutable, hasContactHistory: bool} $preloadedHistory
      * @return array<string, mixed>
      */
-    private function buildDashboardRow(Lead $lead, array $prefs, DateTimeImmutable $nowUtc): array
-    {
-        $eval = $this->smartReminderService->evaluateLead($lead, $nowUtc, $prefs);
+    private function buildDashboardRow(
+        Lead $lead,
+        array $prefs,
+        DateTimeImmutable $nowUtc,
+        ?array $preloadedHistory = null,
+        ?User $preloadedUser = null,
+    ): array {
+        $eval = $this->smartReminderService->evaluateLead($lead, $nowUtc, $prefs, $preloadedHistory, $preloadedUser);
         $rawStatus = (string) $eval['reminderStatus'];
         $inactiveDays = (int) $eval['inactiveDays'];
         $threshold = (int) $eval['thresholdDays'];
@@ -316,6 +364,35 @@ class SmartReminderDashboardService
 
         if (!$this->acl->checkScope(Lead::ENTITY_TYPE, Table::ACTION_READ)) {
             throw new Forbidden('Access denied for Lead records.');
+        }
+    }
+
+    /**
+     * @param string[] $userIds
+     * @return array<string, User>
+     */
+    private function loadUsersById(array $userIds): array
+    {
+        if ($userIds === []) {
+            return [];
+        }
+
+        try {
+            $users = $this->entityManager
+                ->getRDBRepository(User::ENTITY_TYPE)
+                ->where(['id' => $userIds])
+                ->find();
+
+            $map = [];
+            foreach ($users as $user) {
+                if ($user instanceof User && $user->hasId()) {
+                    $map[$user->getId()] = $user;
+                }
+            }
+
+            return $map;
+        } catch (\Throwable) {
+            return [];
         }
     }
 }

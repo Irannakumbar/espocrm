@@ -11,6 +11,7 @@ use Espo\Core\Exceptions\Forbidden;
 use Espo\Core\Select\SelectBuilder as CoreSelectBuilder;
 use Espo\Core\Select\SelectBuilderFactory;
 use Espo\Custom\Tools\SmartReminder\FollowUpRecommendationService;
+use Espo\Custom\Tools\SmartReminder\LeadHistoryReader;
 use Espo\Custom\Tools\SmartReminder\SmartReminderDashboardService;
 use Espo\Custom\Tools\SmartReminder\SmartReminderPreferencesService;
 use Espo\Custom\Tools\SmartReminder\SmartReminderService;
@@ -33,6 +34,7 @@ class SmartReminderDashboardServiceTest extends TestCase
     private SmartReminderPreferencesService $preferencesService;
     private SmartReminderService $smartReminderService;
     private FollowUpRecommendationService $recommendationService;
+    private LeadHistoryReader $historyReader;
     private SmartReminderDashboardService $dashboardService;
 
     protected function setUp(): void
@@ -44,6 +46,9 @@ class SmartReminderDashboardServiceTest extends TestCase
         $this->preferencesService = $this->createMock(SmartReminderPreferencesService::class);
         $this->smartReminderService = $this->createMock(SmartReminderService::class);
         $this->recommendationService = $this->createMock(FollowUpRecommendationService::class);
+        $this->historyReader = $this->createMock(LeadHistoryReader::class);
+
+        $this->historyReader->method('readLastContactedBatch')->willReturn([]);
 
         $this->user->method('hasId')->willReturn(true);
         $this->user->method('getId')->willReturn('user-1');
@@ -70,6 +75,7 @@ class SmartReminderDashboardServiceTest extends TestCase
             $this->preferencesService,
             $this->smartReminderService,
             $this->recommendationService,
+            $this->historyReader,
         );
     }
 

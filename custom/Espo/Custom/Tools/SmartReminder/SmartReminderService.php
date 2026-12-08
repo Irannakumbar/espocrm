@@ -38,12 +38,15 @@ class SmartReminderService
      * Evaluate reminder eligibility and inactivity metrics for a single Lead without sending notifications.
      *
      * @param ?array<string, mixed> $userPreferences
+     * @param ?array{lastContactedAt: ?DateTimeImmutable, referenceAt: DateTimeImmutable, hasContactHistory: bool} $preloadedHistory
      * @return array<string, mixed>
      */
     public function evaluateLead(
         Lead $lead,
         ?DateTimeImmutable $now = null,
         ?array $userPreferences = null,
+        ?array $preloadedHistory = null,
+        ?User $preloadedAssignedUser = null,
     ): array {
         $utc = new DateTimeZone('UTC');
         $nowUtc = ($now ?? new DateTimeImmutable('now', $utc))->setTimezone($utc);
@@ -57,7 +60,7 @@ class SmartReminderService
         $displayTz = $this->resolveDisplayTimeZone($prefs);
         $thresholdDays = $this->resolveThresholdDays($prefs);
 
-        $history = $this->historyReader->read($lead, $nowUtc);
+        $history = $preloadedHistory ?? $this->historyReader->read($lead, $nowUtc);
         /** @var ?DateTimeImmutable $lastContactedAt */
         $lastContactedAt = $history['lastContactedAt'];
         /** @var DateTimeImmutable $referenceAt */
@@ -70,8 +73,11 @@ class SmartReminderService
         $referenceKey = $this->buildReferenceKey($referenceAt, $hasContactHistory);
         $storedReference = $this->nullableString($lead->get('smartReminderLastContactReference'));
         $storedStatus = $this->nullableString($lead->get('smartReminderStatus'));
-        $alreadyRemindedForPeriod = $storedReference !== null && $storedReference === $referenceKey;
-        $isCompletedForPeriod = $storedStatus === 'Completed' && $alreadyRemindedForPeriod;
+        $lastSentRaw = $this->nullableString($lead->get('smartReminderLastSentAt'));
+        $alreadyRemindedForPeriod = $storedReference !== null
+            && $storedReference === $referenceKey
+            && ($storedStatus === 'Reminded' || $lastSentRaw !== null);
+        $isCompletedForPeriod = $storedStatus === 'Completed' && $storedReference === $referenceKey;
 
         $snoozedUntilUtc = $this->parseUtcDateTime($this->nullableString($lead->get('smartReminderSnoozedUntil')));
         $isSnoozed = $snoozedUntilUtc !== null && $snoozedUntilUtc > $nowUtc;
@@ -82,7 +88,8 @@ class SmartReminderService
             $thresholdDays,
             $alreadyRemindedForPeriod,
             $isCompletedForPeriod,
-            $isSnoozed
+            $isSnoozed,
+            $preloadedAssignedUser
         );
 
         $leadEmail = $this->extractValidEmailString($lead->get('emailAddress'));
@@ -474,13 +481,14 @@ class SmartReminderService
         bool $alreadyRemindedForPeriod,
         bool $isCompletedForPeriod,
         bool $isSnoozed,
+        ?User $preloadedAssignedUser = null,
     ): array {
         $assignedUserId = $this->nullableString($lead->get('assignedUserId'));
         $assignedUserName = $this->nullableString($lead->get('assignedUserName'));
         $assignedUserEmail = null;
 
         if ($assignedUserId !== null) {
-            $user = $this->entityManager->getEntityById(User::ENTITY_TYPE, $assignedUserId);
+            $user = $preloadedAssignedUser ?? $this->entityManager->getEntityById(User::ENTITY_TYPE, $assignedUserId);
             if ($user instanceof User) {
                 if ($assignedUserName === null) {
                     $assignedUserName = $this->nullableString($user->get('name')) ?? $this->nullableString($user->get('userName'));

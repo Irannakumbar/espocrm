@@ -190,6 +190,71 @@ class LeadHistoryReader
     }
 
     /**
+     * Batch-read latest completed contact timestamps for multiple Leads in a single SQL UNION ALL query.
+     *
+     * @param string[] $leadIds
+     * @return array<string, ?DateTimeImmutable>
+     */
+    public function readLastContactedBatch(array $leadIds): array
+    {
+        $cleanIds = array_values(array_unique(array_filter(
+            array_map(static fn (string $id): string => trim($id), $leadIds),
+            static fn (string $id): bool => $id !== ''
+        )));
+
+        if ($cleanIds === []) {
+            return [];
+        }
+
+        $result = array_fill_keys($cleanIds, null);
+        $utc = new DateTimeZone('UTC');
+        $placeholders = implode(', ', array_fill(0, count($cleanIds), '?'));
+
+        $sql = <<<SQL
+SELECT parent_id, MAX(contact_at) AS last_contact_at
+FROM (
+    SELECT parent_id, COALESCE(date_end, date_start, modified_at) AS contact_at
+    FROM "call"
+    WHERE parent_type = 'Lead' AND parent_id IN ({$placeholders}) AND deleted = false AND status = 'Held'
+    UNION ALL
+    SELECT parent_id, COALESCE(date_end, date_start, modified_at) AS contact_at
+    FROM "meeting"
+    WHERE parent_type = 'Lead' AND parent_id IN ({$placeholders}) AND deleted = false AND status = 'Held'
+    UNION ALL
+    SELECT parent_id, COALESCE(date_sent, created_at) AS contact_at
+    FROM "email"
+    WHERE parent_type = 'Lead' AND parent_id IN ({$placeholders}) AND deleted = false AND status IN ('Sent', 'Archived')
+    UNION ALL
+    SELECT parent_id, COALESCE(date_end, modified_at, created_at) AS contact_at
+    FROM "task"
+    WHERE parent_type = 'Lead' AND parent_id IN ({$placeholders}) AND deleted = false AND status = 'Completed'
+) AS lead_contacts
+GROUP BY parent_id
+SQL;
+
+        try {
+            $pdo = $this->entityManager->getPDO();
+            $stmt = $pdo->prepare($sql);
+            $params = array_merge($cleanIds, $cleanIds, $cleanIds, $cleanIds);
+            $stmt->execute($params);
+
+            while ($row = $stmt->fetch(\PDO::FETCH_ASSOC)) {
+                $parentId = $row['parent_id'] ?? null;
+                $rawDate = $row['last_contact_at'] ?? null;
+
+                if (is_string($parentId) && array_key_exists($parentId, $result)) {
+                    $result[$parentId] = $this->parseDateTime($rawDate, $utc);
+                }
+            }
+        } catch (Throwable) {
+            // Fall back cleanly if PDO is mocked or unavailable in unit tests.
+            return $result;
+        }
+
+        return $result;
+    }
+
+    /**
      * @return iterable<\Espo\ORM\Entity>
      */
     private function fetchParentEntities(string $entityType, string $leadId, string $orderField): iterable

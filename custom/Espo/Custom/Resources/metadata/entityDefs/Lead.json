@@ -86,5 +86,14 @@
             "layoutMassUpdateDisabled": true,
             "importDisabled": true
         }
+    },
+    "indexes": {
+        "smartReminderQueue": {
+            "columns": [
+                "deleted",
+                "modifiedAt",
+                "assignedUserId"
+            ]
+        }
     }
 }

@@ -504,4 +504,38 @@ class SmartReminderServiceTest extends TestCase
         $this->assertFalse($reminded['emailSent']);
         $this->assertTrue($reminded['inAppSent']);
     }
+
+    public function testSnoozeExpiryAllowsSubsequentReminderDelivery(): void
+    {
+        ['lead' => $lead, 'storage' => $storage] = $this->createLeadDouble('lead-snooze-expire', [
+            'smartReminderStatus' => 'Snoozed',
+            'smartReminderSnoozedUntil' => '2026-12-06 10:00:00',
+            'smartReminderLastSentAt' => null,
+            // Legacy state where reference key was previously written alongside Snoozed
+            'smartReminderLastContactReference' => 'contact:2026-12-01 09:00:00',
+        ]);
+        $this->mockAssignedUser('sales-1', 'rep@crm.example');
+
+        $lastContact = new DateTimeImmutable('2026-12-01T09:00:00Z');
+        $this->historyReader->method('read')->willReturn([
+            'lastContactedAt' => $lastContact,
+            'referenceAt' => $lastContact,
+            'hasContactHistory' => true,
+            'interactions' => [],
+            'upcoming' => [],
+        ]);
+
+        // While snooze is active, Lead stays snoozed and ineligible.
+        $duringSnooze = $this->service->evaluateLead($lead, new DateTimeImmutable('2026-12-06T09:30:00Z'));
+        $this->assertSame('Snoozed', $duringSnooze['reminderStatus']);
+        $this->assertFalse($duringSnooze['eligible']);
+        $this->assertSame('snoozed', $duringSnooze['ineligibilityReason']);
+
+        // Once snooze expires, Lead must become eligible and dispatch reminder email.
+        $this->dispatcher->expects($this->once())->method('send');
+        $afterSnooze = $this->service->processLead($lead, new DateTimeImmutable('2026-12-06T11:00:00Z'));
+        $this->assertSame('reminded', $afterSnooze['action']);
+        $this->assertSame('Reminded', $storage['smartReminderStatus']);
+        $this->assertNotNull($storage['smartReminderLastSentAt']);
+    }
 }

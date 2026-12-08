@@ -1,0 +1,13 @@
+{
+    "indexes": {
+        "parentTypePostCreated": {
+            "columns": [
+                "parentId",
+                "parentType",
+                "type",
+                "deleted",
+                "createdAt"
+            ]
+        }
+    }
+}
