@@ -1,0 +1,15 @@
+.git
+.github
+.idea
+.vscode
+.env
+.env.*
+!docker.env.example
+data/
+node_modules/
+vendor/
+tests/
+week5/
+week6/
+*.log
+*.bat
