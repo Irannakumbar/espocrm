@@ -44,7 +44,28 @@ docker compose ps
 
 ---
 
-## 2. Railway Production Deployment Steps (`https://railway.com/`)
+## 2. Cloud Production Deployment — Render + Neon PostgreSQL (Deployed) & Railway Config
+
+> **Live Deployment**: Deployed via Docker on **Render** at `https://espocrm-iranna.onrender.com/` backed by **Neon PostgreSQL (`espocrm_prod`)**. Railway configuration (`docker/railway-entrypoint.sh`) is also supported without changes.
+
+### Render + Neon PostgreSQL Setup Used
+1. Created an empty Neon PostgreSQL database `espocrm_prod` (kept local dev `neondb` separate).
+2. Deployed `Irannakumbar/espocrm` (`feat/w6d4-3m-iranna`) on Render (`Runtime: Docker`, `Region: Oregon`).
+3. Configured production environment variables (values kept private in Render):
+   - `ESPOCRM_DATABASE_PLATFORM=Postgresql`
+   - `ESPOCRM_DATABASE_HOST=<neon-host>`
+   - `ESPOCRM_DATABASE_PORT=5432`
+   - `ESPOCRM_DATABASE_NAME=espocrm_prod`
+   - `ESPOCRM_DATABASE_USER=<neon-user>`
+   - `ESPOCRM_DATABASE_PASSWORD=<neon-password>`
+   - `ESPOCRM_ADMIN_USERNAME=admin`
+   - `ESPOCRM_ADMIN_PASSWORD=<strong-password>`
+   - `ESPOCRM_SITE_URL=https://espocrm-iranna.onrender.com`
+4. **Ephemeral Disk Reconnect (`docker/bootstrap-existing-db.php`)**: Because Render Free containers discard `/var/www/html/data` when spinning down, `docker/railway-entrypoint.sh` runs `docker/bootstrap-existing-db.php` before `docker-entrypoint.sh`. When the `"user"` table already exists in `espocrm_prod`, it restores `config.php` and `config-internal.php` (`isInstalled => true`) so `docker-entrypoint.sh` executes `actionMigrate` cleanly instead of failing on duplicate install.
+
+---
+
+## 3. Railway Production Deployment Alternative (`https://railway.com/`)
 
 > **Production Status: `BLOCKED`** — Railway deployment requires an authenticated Railway account/project in your browser or `railway login`. Configuration files are ready in this repository.
 

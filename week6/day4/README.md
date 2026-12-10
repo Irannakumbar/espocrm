@@ -59,6 +59,7 @@ Screenshots cannot be captured automatically while Chrome remote debugging and D
 2. **Metadata Field Mismatches**: Inspected `Lead.json`, `Account.json`, `Opportunity.json`, and `Task.json` directly before inserting records, preventing validation failures (`Web Site`, `Technology`, `closeDate`, `assignedUser`).
 3. **Railway `$PORT` Injection**: Added `docker/railway-entrypoint.sh` so Apache binds dynamically to Railway's assigned port without breaking local Docker port `80`.
 4. **Apache Windows Job Lifetime**: Started `httpd.exe -DFOREGROUND` as an Apache daemon so local `http://localhost/api/v1/*` requests remained reachable during PowerShell tests.
+5. **Render Free Ephemeral Disk Wake-Up Fix**: After Render Free spun down overnight, restarting without `/var/www/html/data/config-internal.php` caused `docker-entrypoint.sh` to attempt `actionInstall` against an already-populated `espocrm_prod` Neon DB (`503` timeout). Added `docker/bootstrap-existing-db.php` to detect existing `"user"` tables via PDO and restore `config.php` / `config-internal.php` (`isInstalled => true`) before `docker-entrypoint.sh` runs.
 
 ---
 
@@ -78,11 +79,11 @@ Screenshots cannot be captured automatically while Chrome remote debugging and D
 | API Endpoint 1 (`GET /api/v1/Lead`) | **PASS** | HTTP `200 OK` |
 | API Endpoint 2 (`GET /api/v1/Account`) | **PASS** | HTTP `200 OK` |
 | API Endpoint 3 (`GET /api/v1/Opportunity`) | **PASS** | HTTP `200 OK` |
-| Production URL (Railway) | **BLOCKED** | Requires Railway login & deployment trigger |
+| Production URL (Render + Neon PostgreSQL) | **DEPLOYED / FIXING WAKE-UP** | Deployed live on `https://espocrm-iranna.onrender.com/` (`HTTP 200` on initial deploy); added `docker/bootstrap-existing-db.php` to handle free-tier sleep/wake cycles |
 | Database persistence (local Neon DB / Docker volume config) | **PASS** | Local DB persistence verified; `/var/lib/mysql` & `/var/www/html/data` configured |
 | Documentation & CIA review | **PASS** | `README.md`, `API-TESTING.md`, `DEPLOYMENT.md`, `CIA_Review_Log.txt` |
 | Evidence screenshots | **NOT TESTED** | Pending manual browser/Docker/Railway capture |
-| Commit history & Pull Request | **PASS / BLOCKED** | Local W6D4 commits clean; `git push` requires interactive GitHub auth |
+| Commit history & Pull Request | **PASS** | Branch `feat/w6d4-3m-iranna` pushed to `origin`; PR links ready in `DEPLOYMENT.md` |
 
 ---
 
