@@ -1,0 +1,57 @@
+W6D5 VERIFICATION OUTPUT LOG
+Date: 2026-12-10
+Branch: feat/w6d5-3m-iranna
+
+================================================================================
+1. LIVE PRODUCTION HTTP VERIFICATION (https://espocrm-iranna.onrender.com/)
+================================================================================
+HTTP 200 | 9546 bytes    | https://espocrm-iranna.onrender.com/
+HTTP 200 | 349 bytes     | https://espocrm-iranna.onrender.com/api/v1/Settings
+HTTP 200 | 36837 bytes   | https://espocrm-iranna.onrender.com/api/v1/I18n?default=true
+HTTP 401 (Unauthorized)  | https://espocrm-iranna.onrender.com/api/v1/App/user
+HTTP 200 | 552190 bytes  | https://espocrm-iranna.onrender.com/client/css/espo/espo.css
+HTTP 200 | 1486563 bytes | https://espocrm-iranna.onrender.com/client/lib/espo.js
+HTTP 200 | 50610 bytes   | https://espocrm-iranna.onrender.com/client/custom/src/views/smart-reminders/index.js
+HTTP 200 | 4770 bytes    | https://espocrm-iranna.onrender.com/client/custom/src/views/dashlets/activity-dashboard.js
+HTTP 200 | 1265 bytes    | https://espocrm-iranna.onrender.com/client/custom/src/handlers/ai-summarizer.js
+HTTP 200 | 12320 bytes   | https://espocrm-iranna.onrender.com/client/custom/src/views/lead/record/panels/smart-reminder.js
+
+================================================================================
+2. PHPUNIT CUSTOM TEST SUITE
+Command: php vendor/bin/phpunit tests/unit/Espo/Custom
+================================================================================
+PHPUnit 11.5.50 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.5.12
+Configuration: C:\Users\VERSH\OneDrive\Desktop\Cynaris Solutions\espocrm\phpunit.xml
+
+................................................................. 65 / 83 ( 78%)
+..................                                                83 / 83 (100%)
+
+Time: 00:00.673, Memory: 20.00 MB
+
+OK (83 tests, 437 assertions)
+
+================================================================================
+3. PHPUNIT CORE API TEST SUITE
+Command: php vendor/bin/phpunit tests/unit/Espo/Core/Api
+================================================================================
+PHPUnit 11.5.50 by Sebastian Bergmann and contributors.
+
+Runtime:       PHP 8.5.12
+Configuration: C:\Users\VERSH\OneDrive\Desktop\Cynaris Solutions\espocrm\phpunit.xml
+
+.....................                                             21 / 21 (100%)
+
+Time: 00:00.199, Memory: 14.00 MB
+
+OK (21 tests, 50 assertions)
+
+================================================================================
+4. PHPSTAN LEVEL 8 STATIC ANALYSIS
+Command: php vendor/bin/phpstan analyse custom/Espo/Custom/Api custom/Espo/Custom/Jobs custom/Espo/Custom/Tools/SmartReminder custom/Espo/Custom/Tools/AiSummarizer
+================================================================================
+Note: Using configuration file C:\Users\VERSH\OneDrive\Desktop\Cynaris Solutions\espocrm\phpstan.neon.
+ 22/22 [============================] 100%
+
+ [OK] No errors
