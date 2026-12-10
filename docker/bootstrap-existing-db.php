@@ -57,12 +57,24 @@ if (!is_dir($dataDir)) {
     mkdir($dataDir, 0775, true);
 }
 
+$defaultConfigPath = '/var/www/html/application/Espo/Resources/defaults/config.php';
 $config = [];
+if (is_file($defaultConfigPath)) {
+    $defaults = @include $defaultConfigPath;
+    if (is_array($defaults)) {
+        $config = $defaults;
+    }
+}
+unset($config['database']);
+
 if (is_file($configPath)) {
     $loaded = @include $configPath;
     if (is_array($loaded)) {
-        $config = $loaded;
+        $config = array_merge($config, $loaded);
     }
+}
+if (empty($config['version']) || $config['version'] === '@@version') {
+    $config['version'] = '10.1.5';
 }
 $config['useCache'] = $config['useCache'] ?? true;
 $config['siteUrl'] = $siteUrl;
