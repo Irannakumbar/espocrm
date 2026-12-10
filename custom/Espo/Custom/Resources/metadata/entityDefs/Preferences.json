@@ -1,0 +1,35 @@
+{
+    "fields": {
+        "smartRemindersEnabled": {
+            "type": "bool",
+            "default": true
+        },
+        "smartReminderInactivityDays": {
+            "type": "int",
+            "default": 3,
+            "min": 1,
+            "max": 365
+        },
+        "smartReminderPreferredTime": {
+            "type": "varchar",
+            "maxLength": 5,
+            "default": "10:00"
+        },
+        "smartReminderEmailNotifications": {
+            "type": "bool",
+            "default": true
+        },
+        "smartReminderInAppNotifications": {
+            "type": "bool",
+            "default": true
+        },
+        "smartReminderAiEnabled": {
+            "type": "bool",
+            "default": true
+        },
+        "smartReminderUseLeadHistory": {
+            "type": "bool",
+            "default": true
+        }
+    }
+}

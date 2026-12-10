@@ -1,0 +1,16 @@
+{
+    "menuItems": {
+        "smartReminders": {
+            "order": 2,
+            "groupIndex": 1,
+            "link": "#SmartReminders",
+            "labelTranslation": "Global.scopeNamesPlural.SmartReminders",
+            "iconClass": "fas fa-bell",
+            "accessDataList": [
+                {
+                    "inPortalDisabled": true
+                }
+            ]
+        }
+    }
+}

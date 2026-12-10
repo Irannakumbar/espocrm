@@ -1,0 +1,18 @@
+{
+    "dashlets": {
+        "ActivityDashboard": "Account Activities (Last 30 Days)"
+    },
+    "scopeNames": {
+        "SmartReminders": "Smart Reminder"
+    },
+    "scopeNamesPlural": {
+        "SmartReminders": "Smart Reminders"
+    },
+    "labels": {
+        "AI Summarize": "AI Summarize",
+        "Smart Reminders": "Smart Reminders"
+    },
+    "actions": {
+        "aiSummarize": "AI Summarize"
+    }
+}

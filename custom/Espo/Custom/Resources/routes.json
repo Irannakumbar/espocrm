@@ -1,0 +1,47 @@
+[
+    {
+        "route": "/ActivityDashboard/summary",
+        "method": "get",
+        "actionClassName": "Espo\\Custom\\Api\\GetActivityDashboard"
+    },
+    {
+        "route": "/AiSummarizer/summarize",
+        "method": "post",
+        "actionClassName": "Espo\\Custom\\Api\\PostAiSummarize"
+    },
+    {
+        "route": "/SmartReminder/suggestTiming",
+        "method": "post",
+        "actionClassName": "Espo\\Custom\\Api\\PostSmartReminderSuggestTiming"
+    },
+    {
+        "route": "/SmartReminder/status",
+        "method": "get",
+        "actionClassName": "Espo\\Custom\\Api\\GetSmartReminderStatus"
+    },
+    {
+        "route": "/SmartReminder/dashboard",
+        "method": "get",
+        "actionClassName": "Espo\\Custom\\Api\\GetSmartReminderDashboard"
+    },
+    {
+        "route": "/SmartReminder/action",
+        "method": "post",
+        "actionClassName": "Espo\\Custom\\Api\\PostSmartReminderAction"
+    },
+    {
+        "route": "/SmartReminder/preferences",
+        "method": "get",
+        "actionClassName": "Espo\\Custom\\Api\\GetSmartReminderPreferences"
+    },
+    {
+        "route": "/SmartReminder/preferences",
+        "method": "put",
+        "actionClassName": "Espo\\Custom\\Api\\PutSmartReminderPreferences"
+    },
+    {
+        "route": "/SmartReminder/preferences/reset",
+        "method": "post",
+        "actionClassName": "Espo\\Custom\\Api\\PostResetSmartReminderPreferences"
+    }
+]

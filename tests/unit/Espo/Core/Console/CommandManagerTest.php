@@ -213,4 +213,21 @@ class CommandManagerTest extends TestCase
 
         $this->manager->run($argv);
     }
+
+    public function testOptionValueWithEquals(): void
+    {
+        $params = Params::fromArgs(['cmd', '--filter=a=b=c', '--empty=']);
+
+        $this->assertEquals('a=b=c', $params->getOption('filter'));
+        $this->assertEquals('', $params->getOption('empty'));
+    }
+
+    public function testEndOfOptionsMarker(): void
+    {
+        $params = Params::fromArgs(['cmd', '-v', '--', '-5', '--x=y', 'z']);
+
+        $this->assertEquals(['v'], $params->getFlagList());
+        $this->assertEquals(['-5', '--x=y', 'z'], $params->getArgumentList());
+        $this->assertEquals([], $params->getOptions());
+    }
 }

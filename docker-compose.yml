@@ -1,0 +1,86 @@
+services:
+  espocrm-db:
+    image: mariadb:11
+    container_name: espocrm-db
+    restart: unless-stopped
+    command: --max-allowed-packet=64MB
+    environment:
+      MARIADB_DATABASE: ${MARIADB_DATABASE:-espocrm}
+      MARIADB_USER: ${MARIADB_USER:-espocrm}
+      MARIADB_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env.docker}
+      MARIADB_ROOT_PASSWORD: ${MARIADB_ROOT_PASSWORD:?Set MARIADB_ROOT_PASSWORD in .env.docker}
+    volumes:
+      - espocrm-db:/var/lib/mysql
+    networks:
+      - espocrm-net
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 20s
+      start_period: 15s
+      timeout: 10s
+      retries: 5
+
+  espocrm:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: espocrm-fork:10.1.5-apache
+    container_name: espocrm
+    restart: unless-stopped
+    ports:
+      - "${ESPOCRM_PORT:-8080}:80"
+    environment:
+      ESPOCRM_DATABASE_PLATFORM: Mysql
+      ESPOCRM_DATABASE_HOST: espocrm-db
+      ESPOCRM_DATABASE_NAME: ${MARIADB_DATABASE:-espocrm}
+      ESPOCRM_DATABASE_USER: ${MARIADB_USER:-espocrm}
+      ESPOCRM_DATABASE_PASSWORD: ${MARIADB_PASSWORD:?Set MARIADB_PASSWORD in .env.docker}
+      ESPOCRM_ADMIN_USERNAME: ${ESPOCRM_ADMIN_USERNAME:-admin}
+      ESPOCRM_ADMIN_PASSWORD: ${ESPOCRM_ADMIN_PASSWORD:?Set ESPOCRM_ADMIN_PASSWORD in .env.docker}
+      ESPOCRM_SITE_URL: ${ESPOCRM_SITE_URL:-http://localhost:8080}
+      GROQ_API_KEY: ${GROQ_API_KEY:-}
+      GROQ_MODEL: ${GROQ_MODEL:-openai/gpt-oss-20b}
+      GROQ_API_URL: ${GROQ_API_URL:-https://api.groq.com/openai/v1/chat/completions}
+      GROQ_TIMEOUT_SECONDS: ${GROQ_TIMEOUT_SECONDS:-30}
+    volumes:
+      - espocrm-data:/var/www/html/data
+      - espocrm-custom:/var/www/html/custom
+      - espocrm-custom-client:/var/www/html/client/custom
+    depends_on:
+      espocrm-db:
+        condition: service_healthy
+    networks:
+      - espocrm-net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS http://localhost:80/ >/dev/null || exit 1"]
+      interval: 30s
+      start_period: 30s
+      timeout: 10s
+      retries: 3
+
+  espocrm-daemon:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: espocrm-fork:10.1.5-apache
+    container_name: espocrm-daemon
+    restart: unless-stopped
+    entrypoint: docker-daemon.sh
+    volumes:
+      - espocrm-data:/var/www/html/data
+      - espocrm-custom:/var/www/html/custom
+      - espocrm-custom-client:/var/www/html/client/custom
+    depends_on:
+      espocrm:
+        condition: service_healthy
+    networks:
+      - espocrm-net
+
+volumes:
+  espocrm-db:
+  espocrm-data:
+  espocrm-custom:
+  espocrm-custom-client:
+
+networks:
+  espocrm-net:

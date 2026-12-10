@@ -1,0 +1,56 @@
+WEEK 6 - DAY 4 (DEPLOY ESPOCRM FORK TO PRODUCTION)
+CIA MENTOR REVIEW & AI INTERACTION LOG
+
+================================================================================
+INTERACTION 1: Senior Developer Review — Docker Config, Metadata & API Security
+================================================================================
+Review Scope:
+- Reviewed Dockerfile, docker-compose.yml, docker.env.example, CRM record metadata
+  definitions, and week6/day4/scripts/test-api.ps1.
+
+Review Findings & Corrections Made:
+1. Build Context & Secret Hygiene (.dockerignore + docker.env.example):
+   - Initial repo had no .dockerignore; running `docker build` could copy .env,
+     data/config.php, .git, and large vendor/node_modules trees into context.
+   - Also spotted that root .gitignore ignores `/.env.*` (except `!.env.example`),
+     which would have ignored `.env.docker.example`. Named the template
+     `docker.env.example` and added `.dockerignore` cleanly without touching core .gitignore.
+2. CRM Entity Metadata Alignment (Phase 5 Records):
+   - Inspected Lead.json, Account.json, Opportunity.json, and Task.json before creation:
+     * Lead `source` option in EspoCRM 10.1.5 is `"Web Site"` (with space), not `"Website"`.
+     * Account `industry` option does not include `"IT"`; adapted to `"Technology"`.
+     * Opportunity requires `closeDate` (`required: true`), set to `2027-01-08`.
+     * Task (Activity) requires `assignedUser` (`required: true`), linked to admin.
+3. Least-Privilege REST API User (Phase 6):
+   - Reusing `w5d3_api_testing` would grant create/edit/delete permissions.
+   - Created a dedicated Role `W6D4 API ReadOnly` (read=all, write=no on Lead,
+     Account, Opportunity) and API user `w6d4_api_reader`, then verified both
+     `200 OK` GET responses and a `403 Forbidden` write rejection via test-api.ps1.
+
+================================================================================
+INTERACTION 2: DevOps Deployment Review — Railway, Volumes & Production Readiness
+================================================================================
+Review Scope:
+- Reviewed Dockerfile, docker/railway-entrypoint.sh, docker-compose.yml,
+  and week6/day4/DEPLOYMENT.md for Railway cloud deployment.
+
+Review Findings & Decisions:
+1. Railway Dynamic $PORT Binding:
+   - The official `espocrm/espocrm:10.1.5-apache` image hardcodes Apache to
+     `Listen 80` and `<VirtualHost *:80>`. Railway injects `$PORT` at runtime.
+   - Added `docker/railway-entrypoint.sh` (with LF stripping & chmod +x in
+     Dockerfile) to rewrite Apache ports only when `$PORT != 80` before
+     executing the official `docker-entrypoint.sh`.
+2. Persistent Storage & Volume Shadowing Trade-off:
+   - Railway requires separate Volumes for MariaDB (`/var/lib/mysql`) and
+     EspoCRM (`/var/www/html/data`) so database rows, uploads, and `data/config.php`
+     survive restarts.
+   - Noted in DEPLOYMENT.md that mounting a persistent volume over `/var/www/html/custom`
+     on subsequent image rebuilds would shadow newly baked `COPY` changes; keeping
+     `custom/Espo/Custom` in the container image (or refreshing the volume on deploy)
+     avoids stale custom code in production.
+3. Database Engine Compatibility Note:
+   - Verified `MariaDB 11` matches `ESPOCRM_DATABASE_PLATFORM=Mysql`. Documented
+     that `LeadHistoryReader::readLastContactedBatch()` handles non-ANSI MySQL quotes
+     safely via `try/catch` fallback without failing requests.
+================================================================================

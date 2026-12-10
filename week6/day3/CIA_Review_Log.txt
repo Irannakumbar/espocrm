@@ -1,0 +1,60 @@
+WEEK 6 - DAY 3 (DEBUG SPRINT)
+CIA REVIEW & AI INTERACTION LOG
+
+================================================================================
+INTERACTION 1: Senior Developer Code Review & Root Cause Analysis
+================================================================================
+Question / Investigation Focus:
+- Audited W5D4-W6D2 custom PHP and JavaScript modules to locate genuine functional
+  bugs, redundant network requests, and state-machine defects before optimizing.
+
+Findings:
+1. Snooze / Automated Reminder Collision (Genuine Functional Bug):
+   - In SmartReminderDashboardService::performAction('snooze'), snoozing a Lead
+     wrote `smartReminderLastContactReference = $evaluation['referenceKey']`.
+   - In SmartReminderService::evaluateLead(), `$alreadyRemindedForPeriod` checked
+     `$storedReference === $referenceKey` without checking whether an email had
+     actually been sent (`smartReminderLastSentAt !== null` or status `'Reminded'`).
+   - Result: After a 24h snooze expired on a never-emailed Lead, cron job
+     `ProcessSmartLeadReminders` skipped it forever as `already_reminded`.
+2. Duplicate Preferences Fetch + Client Filter Refetches + N+1 Backend Loop:
+   - Frontend `views/smart-reminders/index.js` fired both `SmartReminder/dashboard`
+     and `SmartReminder/preferences` simultaneously in `afterRender()`, even though
+     `/SmartReminder/dashboard` already included `preferences`.
+   - Backend `SmartReminderDashboardService::getDashboard()` executed `5N + N`
+     per-Lead repository queries (`Call`, `Meeting`, `Email`, `Task`, `Note`, `User`),
+     taking 11,403.95 ms for just 2 Leads against remote Neon PostgreSQL.
+
+Decisions:
+- Decoupled snooze state from automated-reminder reference tracking (`smartReminderStatus === 'Reminded' || smartReminderLastSentAt !== null`) and added regression test `testSnoozeExpiryAllowsSubsequentReminderDelivery`.
+- Added `LeadHistoryReader::readLastContactedBatch()` (`UNION ALL` grouped by `parent_id`) + batch `User` loading (`SmartReminderDashboardService::loadUsersById()`).
+- Updated `views/smart-reminders/index.js` to hydrate preferences from `/SmartReminder/dashboard` and filter/search cached rows locally.
+
+================================================================================
+INTERACTION 2: Database EXPLAIN (ANALYZE, BUFFERS) & Index Optimization Review
+================================================================================
+Question / Investigation Focus:
+- Audited PostgreSQL 18.7 (`pg_indexes`) on `lead`, `call`, `meeting`, `email`,
+  `task`, `note`, `account`, `notification`, and `action_history_record` and ran
+  `EXPLAIN (ANALYZE, BUFFERS)` on custom queries.
+
+Findings:
+1. `SmartReminderService::processAllEligibleLeads()` ran a `Seq Scan on lead` +
+   `Sort (modified_at ASC)`.
+2. `LeadHistoryReader::fetchStreamPosts()` used `idx_note_parent (parent_id, parent_type)`
+   followed by post-filter (`NOT deleted AND type = 'Post'`) + `Sort (created_at DESC)`
+   (`1.100 ms` — slowest single query).
+3. `LeadHistoryReader::fetchParentEntities(Email)` used `idx_email_parent` +
+   post-filter (`NOT deleted`) + `Sort (date_sent DESC)`.
+   - Initial Email index attempt `(parent_id, parent_type, status, deleted, date_sent)`
+     had `status` ahead of `deleted, date_sent`, so Postgres still sorted on
+     `date_sent`. Reordering to `(parent_id, parent_type, deleted, date_sent, status)`
+     enabled `Index Scan Backward` with zero `Sort` node.
+
+Decisions:
+- Registered 3 non-redundant composite indexes in EspoCRM `entityDefs`:
+  - `Lead.json`: `idx_lead_smart_reminder_queue (deleted, modified_at, assigned_user_id)`
+  - `Note.json`: `idx_note_parent_type_post_created (parent_id, parent_type, type, deleted, created_at)`
+  - `Email.json`: `idx_email_parent_deleted_date_sent (parent_id, parent_type, deleted, date_sent, status)`
+- Applied via `php command.php rebuild` (safe ORM migration) and verified with `EXPLAIN (ANALYZE, BUFFERS)`.
+================================================================================
